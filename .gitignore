@@ -1,0 +1,8 @@
+__pycache__/
+DelceyFormal*/
+DelceyPaths/
+*.pt
+*.npy
+*.err
+*.log
+.venv/
