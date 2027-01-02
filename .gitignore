@@ -5,4 +5,5 @@ DelceyPaths/
 *.npy
 *.err
 *.log
+watcher.out
 .venv/

@@ -7,12 +7,20 @@ Modified for initialization x constraint ablation:
 
 import argparse
 import csv
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch import nn
+
+STOP_FILE = ".stop_requested"
+STOP_EXIT = 75
+
+
+class StopRequested(Exception):
+    """A user stop was requested; the last completed window is already saved."""
 
 
 class PINN(nn.Module):
@@ -36,7 +44,7 @@ def grad(a, q):
     return torch.autograd.grad(a.sum(), q, create_graph=True)[0]
 
 
-def losses(net, prev, first, pressure_ic, div_t, n):
+def losses(net, prev, first, pressure_ic, div_t, n, report_pressure=False):
     def rand(m, d=1):
         return torch.rand(m, d, device="cuda")
 
@@ -87,6 +95,8 @@ def losses(net, prev, first, pressure_ic, div_t, n):
     jump = err[:, 0] + err[:, 1] + int(pressure_ic) * (1 - first) * err[:, 2]
     initial = (jump * mask).sum() / mask.sum()
 
+    if report_pressure:
+        return torch.stack((pde, bc, initial, ht, (mask * err[:,2]).sum()/mask.sum()))
     return torch.stack((pde, bc, initial, ht))
 
 
@@ -144,6 +154,8 @@ def train(args, init_mode, pressure_ic, div_t):
         flush=True,
     )
     print("=" * 78, flush=True)
+    if (out.parent / STOP_FILE).exists():
+        raise StopRequested(f"{tag}: stop requested before starting")
 
     net, prev = PINN().cuda(), PINN().cuda().requires_grad_(False)
     prev.load_state_dict(net.state_dict())
@@ -261,7 +273,7 @@ def train(args, init_mode, pressure_ic, div_t):
 
             save_path = out / f"w{w:03d}.pt"
             torch.cuda.manual_seed(300000)
-            metrics = losses(net, prev, first, False, False, 4096).detach().tolist()
+            *metrics, p_ic = losses(net, prev, first, False, False, 4096, True).detach().tolist()
             cl0, cl1 = lift(net, torch.tensor([0.,.4], device="cuda")).flatten().tolist()
             jump = abs(cl0-lift(prev,torch.tensor([.4],device="cuda")).item()) if w else ""
             if not np.isfinite([*metrics, cl0, cl1]).all():
@@ -270,11 +282,19 @@ def train(args, init_mode, pressure_ic, div_t):
             save_path.with_suffix(".tmp").replace(save_path)
             validation.writerow([w,*metrics,cl0,cl1,jump])
             val.flush()
+            with (out/"pressure.csv").open("a" if w else "w", newline="") as extra:
+                writer = csv.writer(extra)
+                if not w or extra.tell()==0:
+                    writer.writerow(["window","p_ic"])
+                writer.writerow([w,p_ic if w else ""])
             torch.cuda.manual_seed(400000 + w)
             print(f"[window {w:03d}] saved {save_path}", flush=True)
 
             prev.load_state_dict(net.state_dict())
             first.zero_()
+            if (out.parent / STOP_FILE).exists():
+                print(f"[window {w:03d}] stop requested; checkpoint saved, exiting", flush=True)
+                raise StopRequested(f"{tag} window {w}")
 
     print(
         f"[train] done tag={tag} total={time.monotonic() - start:.1f}s "
@@ -342,7 +362,11 @@ if __name__ == "__main__":
     print(f"[main] init_modes = {init_modes}", flush=True)
     print(f"[main] configs (pressure_ic, div_t) = {configs}", flush=True)
 
-    with torch.cuda.stream(torch.cuda.Stream()):
-        for init_mode in init_modes:
-            for pressure_ic, div_t in configs:
-                train(args, init_mode, pressure_ic, div_t)
+    try:
+        with torch.cuda.stream(torch.cuda.Stream()):
+            for init_mode in init_modes:
+                for pressure_ic, div_t in configs:
+                    train(args, init_mode, pressure_ic, div_t)
+    except StopRequested as exc:
+        print(f"[stop] {exc}; exiting cleanly at window boundary", flush=True)
+        sys.exit(STOP_EXIT)

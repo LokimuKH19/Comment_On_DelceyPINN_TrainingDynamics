@@ -7,6 +7,16 @@ header,.row{display:flex;align-items:center;justify-content:space-between;gap:12
 h1{font-size:22px;margin:0}h2{font-size:15px;margin:0}small,label,th{color:#597083}b{color:#00765c}
 section{margin:22px 0}progress{width:100%;accent-color:#008372;height:12px}
 select{background:white;padding:7px;border:1px solid #cfd9df;border-radius:5px;font:inherit}
+button{background:#fff;padding:8px 14px;border:1px solid #cfd9df;border-radius:5px;font:inherit;color:#192833;cursor:pointer}
+button:hover:not(:disabled){border-color:#008372;color:#005c4e}
+button:disabled{opacity:.42;cursor:not-allowed}
+button.primary{background:#008372;border-color:#008372;color:#fff}
+button.primary:hover:not(:disabled){background:#006c5f;color:#fff}
+button.danger{color:#b02530;border-color:#e3b9bd}
+.controls{margin:18px 0 0;padding:14px 16px;background:#fff;border:1px solid #dee5ea;border-radius:6px}
+.controls .row{justify-content:flex-start}
+#control-msg{margin-top:10px;font-size:13px;color:#597083;min-height:18px}
+#control-msg.bad{color:#b02530}#control-msg.good{color:#00765c}
 main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:12px 0}
 article{background:white;border:1px solid #dee5ea;border-radius:6px;padding:16px}
 canvas{display:block;width:100%;height:200px}aside{overflow:auto}table{width:100%;border-collapse:collapse;background:white;white-space:nowrap}
@@ -15,20 +25,34 @@ tr.current{background:#dcf5ee}pre{white-space:pre-wrap;color:#b02530}#meta{line-
 @media(max-width:740px){main{grid-template-columns:1fr}body{padding:12px}}
 </style>
 <header><h1>圆柱尾迹 · Re 100</h1><b id="status"></b></header>
-<section><div class="row"><strong id="total"></strong><small id="eta"></small></div><progress max="1600" value="0"></progress><div id="meta"></div></section>
+<section><div class="row"><strong id="total"></strong><small id="eta"></small></div><progress max="1408" value="0"></progress><div id="meta"></div></section>
+<section class="controls">
+<div class="row">
+<button id="btnStart" class="primary">▶ 启动计算</button>
+<button id="btnResume" class="primary">⏩ 断点续算</button>
+<button id="btnStop">⏸ 停止计算</button>
+<button id="btnKill" class="danger">⏹ 立即停止</button>
+<button id="btnRefresh">↻ 刷新</button>
+<small id="ckpt"></small>
+</div>
+<div id="control-msg">停止计算会在当前窗口训练并保存完成后停下，不丢失进度；断点续算从每组最后保存的完整窗口继续。</div>
+</section>
 <div class="row"><select id="pick" aria-label="实验组"><option value="auto">跟随当前组</option></select><strong id="focus"></strong></div>
 <main>
-<article><h2>窗内训练 · 对数轴</h2><canvas></canvas></article>
-<article><h2>固定验证点 · 对数轴</h2><canvas></canvas></article>
+<article><h2>训练批 · IC 按 P 合并，hidden 为原值</h2><canvas></canvas></article>
+<article><h2>固定验证点 · 未加权分项</h2><canvas></canvas></article>
 <article><h2>升力系数 C<sub>L</sub> · 窗末</h2><canvas></canvas></article>
 <article><h2>交界升力跳变 |ΔC<sub>L</sub>|</h2><canvas></canvas></article>
+<article><h2>压力 IC · 交接均方误差（第 2 窗起）</h2><canvas></canvas></article>
+<article><h2>验证总损失 · 按 P、D 加权</h2><canvas></canvas></article>
 </main>
 <section><h2>初始化 × 压力交接 P × 散度时间导数 D</h2>
-<p><small>每组 100 窗 · 每窗 10,000 步 · 验证集 4,096 个域内候选点 · scratch 固定重置</small></p>
-<aside><table><thead><tr><th>初始化</th><th>P</th><th>D</th><th>完成窗</th><th>步数</th><th>验证 PDE</th><th>验证 BC</th><th>速度 IC</th><th>散度导数</th><th>C<sub>L</sub></th></tr></thead><tbody></tbody></table></aside></section><pre></pre>
+<p><small>每组 88 窗 · 每窗 10,000 步 · 验证集 4,096 个域内候选点 · scratch 固定重置</small></p>
+<aside><table><thead><tr><th>初始化</th><th>P</th><th>D</th><th>完成窗</th><th>步数</th><th>验证 PDE</th><th>验证 BC</th><th>速度 IC</th><th>压力 IC</th><th>验证总损失</th><th>散度导数</th><th>C<sub>L</sub></th></tr></thead><tbody></tbody></table></aside></section><pre></pre>
 <script>
-const $=s=>document.querySelector(s),pick=$('#pick'),can=[...document.querySelectorAll('canvas')],colors=['#007969','#c65117','#375fd0','#a33d81']
+const $=s=>document.querySelector(s),pick=$('#pick'),can=[...document.querySelectorAll('canvas')],colors=['#007969','#c65117','#375fd0','#a33d81','#202629']
 const fmt=x=>x==null?'·':Number(x).toExponential(2)
+let state=null,busy=false
 function plot(i,data,keys,log=false){
  const c=can[i],w=c.clientWidth,h=200,d=devicePixelRatio,g=c.getContext('2d')
  c.width=w*d;c.height=h*d;g.scale(d,d);g.font='11px system-ui'
@@ -45,23 +69,54 @@ function plot(i,data,keys,log=false){
  g.beginPath();data.forEach(r=>g.lineTo(X(r),Y(+r[k])));g.lineWidth=1.7;g.stroke()
  let r=data.at(-1);g.beginPath();g.arc(X(r),Y(+r[k]),3,0,7);g.fill()})
 }
+function say(msg,bad){const el=$('#control-msg');el.textContent=msg;el.className=bad?'bad':'good'}
+function syncButtons(a){
+ const done=a.completed>=a.total,run=a.running,has=a.completed>0
+ $('#btnStart').disabled=busy||run||done||has
+ $('#btnResume').disabled=busy||run||done||!has
+ $('#btnStop').disabled=busy||!run||a.stop_requested
+ $('#btnKill').disabled=busy||!run
+ $('#ckpt').textContent='已保存 '+a.completed+' / '+a.total+' 窗'
+}
+async function act(action,ask){
+ if(busy)return
+ if(ask&&!confirm(ask))return
+ busy=true
+ if(state)syncButtons(state)
+ try{
+  const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  const j=await r.json()
+  say(j.message||(r.ok?'完成':'失败'),!r.ok)
+ }catch(e){say('操作失败：'+e.message,true)}
+ busy=false
+ await refresh()
+}
+$('#btnStart').onclick=()=>act('start')
+$('#btnResume').onclick=()=>act('resume')
+$('#btnStop').onclick=()=>act('stop')
+$('#btnKill').onclick=()=>act('force_stop','立即停止会丢弃当前未完成的窗口；已保存的检查点不受影响，续算时重算这个窗口。确定吗？')
+$('#btnRefresh').onclick=refresh
 async function refresh(){
  try{
- const a=await (await fetch('/state?'+pick.value,{signal:AbortSignal.timeout(4500)})).json()
- if(pick.length===1)for(let k in a.cases)pick.add(new Option(k,k))
- $('#status').textContent=a.status+' · PID '+a.pid+' · '+new Date().toLocaleTimeString()
- $('#total').textContent=Math.floor(a.count)+' / 1600 窗 · '+(100*a.count/1600).toFixed(3)+'%'
- $('progress').value=a.count
- $('#eta').textContent='本次运行 '+(a.elapsed/3600).toFixed(2)+' h'+(a.count>a.initial+1?' · 估计剩余 '+((1600-a.count)*a.elapsed/(a.count-a.initial)/3600).toFixed(1)+' h':'')
- $('#meta').textContent=(a.active||a.status)+' · 最近写入 '+Math.floor(a.age)+' s 前'
- $('pre').textContent=a.error
- let r=a.cases[a.tag].last
- $('#focus').textContent=a.tag+(r.step?' · 窗 '+(+r.window+1)+' · '+r.step+' / 10000 · PDE '+fmt(r.pde):' · 等待中')
- plot(0,a.trace,['pde','bc','ic','hidden'],true);plot(1,a.validation,['pde','bc','uv_ic','hidden'],true)
- plot(2,a.validation,['cl_end']);plot(3,a.validation.slice(1),['cl_jump'])
- $('tbody').innerHTML=Object.entries(a.cases).map(([k,v])=>{
- let [name,p,d]=k.split('_'),m=v.metrics
- return '<tr class="'+(k===a.tag?'current':'')+'">'+[name,p[1],d[1],v.n,v.last.step||'·',...[m.pde,m.bc,m.uv_ic,m.hidden,m.cl_end].map(fmt)].map(t=>'<td>'+t+'</td>').join('')+'</tr>'}).join('')
+  const a=await (await fetch('/state?'+encodeURIComponent(pick.value),{signal:AbortSignal.timeout(4500)})).json()
+  state=a
+  if(pick.length===1)for(let k in a.cases)pick.add(new Option(k,k))
+  $('#status').textContent=a.status+(a.pid?' · PID '+a.pid:'')+' · '+new Date().toLocaleTimeString()
+  $('#total').textContent=Math.floor(a.count)+' / '+a.total+' 窗 · '+(100*a.count/a.total).toFixed(3)+'%'
+  const pr=$('progress');pr.max=a.total;pr.value=a.count
+  $('#eta').textContent=a.running?('本次运行 '+(a.elapsed/3600).toFixed(2)+' h'+(a.count>a.initial+1?' · 估计剩余 '+((a.total-a.count)*a.elapsed/(a.count-a.initial)/3600).toFixed(1)+' h':'')):('已保存 '+a.completed+' / '+a.total+' 窗')
+  $('#meta').textContent=(a.active||a.status)+' · 最近写入 '+Math.floor(a.age)+' s 前'+(a.stop_requested&&a.running?' · 停止请求已发出':'')
+  $('pre').textContent=a.error
+  let r=a.cases[a.tag].last
+  $('#focus').textContent=a.tag+(r.step?' · 窗 '+(+r.window+1)+' · '+r.step+' / 10000 · PDE '+fmt(r.pde):' · 等待中')
+  plot(4,a.validation.filter(r=>r.p_ic!=null),['p_ic'],true)
+  plot(5,a.validation.filter(r=>r.total!=null),['total'],true)
+  plot(0,a.trace,['pde','bc','ic','hidden','total'],true);plot(1,a.validation,['pde','bc','uv_ic','hidden'],true)
+  plot(2,a.validation,['cl_end']);plot(3,a.validation.slice(1),['cl_jump'])
+  $('tbody').innerHTML=Object.entries(a.cases).map(([k,v])=>{
+  let [name,p,d]=k.split('_'),m=v.metrics
+  return '<tr class="'+(k===a.tag?'current':'')+'">'+[name,p[1],d[1],v.n+'/'+a.windows_per_group,v.last.step||'·',...[m.pde,m.bc,m.uv_ic,m.p_ic,m.total,m.hidden,m.cl_end].map(fmt)].map(t=>'<td>'+t+'</td>').join('')+'</tr>'}).join('')
+  syncButtons(a)
  }catch(e){$('#status').textContent='连接中断 · 正在重试'}
 }
 pick.onchange=refresh;refresh();setInterval(refresh,5000)
